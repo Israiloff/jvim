@@ -101,7 +101,31 @@ end
 ---The last address reported, so the same one is not repeated.
 local announced = nil
 
-local function start_once()
+---Whether this buffer is a document the plugin can serve.
+---
+---The filetype alone does not say so. An LSP hover is a scratch buffer whose
+---filetype is `markdown` — it is rendered as Markdown, it is not a Markdown
+---file — and the plugin goes by the file name: with nothing it recognises among
+---the loaded buffers, `LivePreview start` refuses with an error. Every `K` over
+---a symbol in a Java file was therefore an error in the activity panel, and the
+---first one also announced a preview address for the Java file. So the plugin
+---is asked the very question it is about to ask itself.
+---@param bufnr integer
+---@return boolean
+local function is_document(bufnr)
+	return vim.api.nvim_buf_is_valid(bufnr)
+		and vim.tbl_contains(SUPPORTED, vim.bo[bufnr].filetype)
+		and require("livepreview.utils").supported_filetype(vim.api.nvim_buf_get_name(bufnr)) ~= nil
+end
+
+---@param bufnr integer the document that asked for the preview
+local function start_once(bufnr)
+	-- This runs a tick after the event that asked for it, and a tick is long
+	-- enough for the buffer to have gone away.
+	if not is_document(bufnr) then
+		return
+	end
+
 	local root = vim.fs.normalize(vim.uv.cwd() or "")
 	local serving = served_root()
 
@@ -119,7 +143,9 @@ local function start_once()
 		pcall(vim.cmd, "LivePreview start")
 	end
 
-	local url = preview_url(vim.api.nvim_get_current_buf())
+	-- The document that fired the event, not whichever buffer has the cursor by
+	-- now: the two are the same on `BufEnter` and need not be on `FileType`.
+	local url = preview_url(bufnr)
 
 	-- Only when it is news. `BufEnter` fires every time you land on the buffer,
 	-- and an address repeated on every switch between two documents is an
@@ -138,10 +164,12 @@ end
 vim.api.nvim_create_autocmd({ "FileType", "BufEnter" }, {
 	group = group,
 	callback = function(args)
-		if not vim.tbl_contains(SUPPORTED, vim.bo[args.buf].filetype) then
+		if not is_document(args.buf) then
 			return
 		end
 
-		vim.schedule(start_once)
+		vim.schedule(function()
+			start_once(args.buf)
+		end)
 	end,
 })
